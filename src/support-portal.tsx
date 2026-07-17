@@ -1,5 +1,4 @@
-import { List, ActionPanel, Action, Icon, LocalStorage, showToast, Toast } from "@raycast/api";
-import { useExec } from "@raycast/utils";
+import { List, ActionPanel, Action, Color, Icon, LocalStorage } from "@raycast/api";
 import { useEffect, useState } from "react";
 
 type District = {
@@ -7,10 +6,15 @@ type District = {
   logo_url: string;
   root_url: string;
   subdomain: string;
+  environment: "staging" | "production";
 };
 
-const CACHE_KEY = "districts_cache";
+const CACHE_KEY = "districts_cache_v2";
 const CACHE_EXPIRY_MS = 24 * 60 * 60 * 1000; // 24 hours
+const DISTRICT_SOURCES = [
+  { url: "https://config.arux.app/districts", environment: "production" },
+  { url: "https://config.arux.blue/districts", environment: "staging" },
+] as const;
 
 async function getCachedDistricts(): Promise<District[] | null> {
   const cache = await LocalStorage.getItem(CACHE_KEY);
@@ -28,16 +32,29 @@ async function getCachedDistricts(): Promise<District[] | null> {
 }
 
 async function setCachedDistricts(districts: District[]) {
-  await LocalStorage.setItem(
-    CACHE_KEY,
-    JSON.stringify({ districts, timestamp: Date.now() })
-  );
+  await LocalStorage.setItem(CACHE_KEY, JSON.stringify({ districts, timestamp: Date.now() }));
 }
 
 function sortDistrictsAlphabetically(districts: District[]): District[] {
-  return districts.slice().sort((a, b) =>
-    a.display_name.localeCompare(b.display_name, undefined, { sensitivity: "base" })
+  return districts
+    .slice()
+    .sort((a, b) => a.display_name.localeCompare(b.display_name, undefined, { sensitivity: "base" }));
+}
+
+async function fetchDistricts(): Promise<District[]> {
+  const results = await Promise.all(
+    DISTRICT_SOURCES.map(async ({ url, environment }) => {
+      const response = await fetch(url);
+      if (!response.ok) {
+        throw new Error(`Failed to fetch ${environment} districts: ${response.status}`);
+      }
+
+      const districts = (await response.json()) as Omit<District, "environment">[];
+      return districts.map((district) => ({ ...district, environment }));
+    }),
   );
+
+  return results.flat();
 }
 
 export default function Command() {
@@ -46,13 +63,12 @@ export default function Command() {
 
   useEffect(() => {
     async function fetchData() {
-      let cached = await getCachedDistricts();
+      const cached = await getCachedDistricts();
       if (cached) {
         setDistricts(sortDistrictsAlphabetically(cached));
         setLoading(false);
       } else {
-        fetch("https://config.arux.app/districts")
-          .then((res) => res.json())
+        fetchDistricts()
           .then(async (data) => {
             const sorted = sortDistrictsAlphabetically(data);
             setDistricts(sorted);
@@ -72,17 +88,22 @@ export default function Command() {
       ) : (
         districts.map((district) => (
           <List.Item
-            key={district.root_url}
+            key={`${district.environment}:${district.root_url}`}
             title={district.display_name}
             subtitle={district.subdomain}
             icon={district.logo_url || Icon.Circle}
-            keywords={[district.subdomain]}
+            keywords={[district.subdomain, district.environment]}
+            accessories={[
+              {
+                tag: {
+                  value: district.environment,
+                  color: district.environment === "production" ? Color.Red : Color.Yellow,
+                },
+              },
+            ]}
             actions={
               <ActionPanel>
-                <Action.OpenInBrowser
-                  title="Open Admin Side"
-                  url={`https://${district.root_url}/admin`}
-                />
+                <Action.OpenInBrowser title="Open Admin Side" url={`https://${district.root_url}/admin`} />
                 <Action.OpenInBrowser
                   title="Open Public Side"
                   url={`https://${district.root_url}`}
